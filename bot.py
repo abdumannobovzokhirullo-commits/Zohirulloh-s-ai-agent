@@ -75,9 +75,10 @@ chat_histories: dict[int, deque[dict]] = defaultdict(
     lambda: deque(maxlen=MAX_HISTORY)
 )
 
-# Zokhirullo o'zi yozgan chatlarda AI ni 30 daqiqaga to'xtatib turish
-MANUAL_PAUSE_SECONDS = 30 * 60
+# Zokhirullo o'zi yozgan chatlarda AI ni 5 daqiqaga to'xtatib turish
+MANUAL_PAUSE_SECONDS = 5 * 60
 manual_pause_until: dict[int, float] = {}
+was_manual_chat: set[int] = set()
 ai_sent_ids: deque[int] = deque(maxlen=200)
 
 # Telethon Userbot klienti (serverlar uchun STRING_SESSION, lokal uchun fayl sessiyasi)
@@ -135,11 +136,16 @@ def _call_groq(messages: list[dict]) -> dict:
     return resp.json()
 
 
-async def generate_ai_reply(chat_id: int, user_text: str) -> str:
+async def generate_ai_reply(
+    chat_id: int, user_text: str, extra_note: str = ""
+) -> str:
     """Suhbat tarixini inobatga olgan holda Groq AI orqali javob yaratadi."""
     history = chat_histories[chat_id]
     user_msg = {"role": "user", "content": user_text}
-    messages = [{"role": "system", "content": SYSTEM_INSTRUCTION}] + list(history) + [user_msg]
+    system_prompt = SYSTEM_INSTRUCTION
+    if extra_note:
+        system_prompt = f"{SYSTEM_INSTRUCTION}\n\nQo'shimcha holat: {extra_note}"
+    messages = [{"role": "system", "content": system_prompt}] + list(history) + [user_msg]
 
     data = await asyncio.to_thread(_call_groq, messages)
     assistant_msg = data["choices"][0]["message"]
@@ -178,7 +184,7 @@ async def generate_ai_reply(chat_id: int, user_text: str) -> str:
 
 @tg_client.on(events.NewMessage(outgoing=True))
 async def handle_outgoing_message(event: events.NewMessage.Event) -> None:
-    """Zokhirullo o'zi shaxsiy chatda yozsa, AI ni 30 daqiqaga pauza qiladi."""
+    """Zokhirullo o'zi shaxsiy chatda yozsa, AI ni 5 daqiqaga pauza qiladi."""
     if not event.is_private:
         return
     if event.id in ai_sent_ids:
@@ -186,7 +192,8 @@ async def handle_outgoing_message(event: events.NewMessage.Event) -> None:
 
     chat_id = event.chat_id
     manual_pause_until[chat_id] = time.time() + MANUAL_PAUSE_SECONDS
-    logger.info("Zokhirullo o'zi yozdi — AI 30 daqiqaga pauza qilindi (chat_id=%s)", chat_id)
+    was_manual_chat.add(chat_id)
+    logger.info("Zokhirullo o'zi yozdi — AI 5 daqiqaga pauza qilindi (chat_id=%s)", chat_id)
 
 
 @tg_client.on(events.NewMessage(incoming=True))
@@ -208,13 +215,22 @@ async def handle_private_message(event: events.NewMessage.Event) -> None:
     if not user_text:
         return
 
+    extra_note = ""
+    if chat_id in was_manual_chat:
+        was_manual_chat.discard(chat_id)
+        extra_note = (
+            "Zohirulloh bu odam bilan 5 daqiqa oldin o'zi yozishayotgan edi, lekin hozir javob bermadi. "
+            "Avval foydalanuvchi tilida muloyim qilib 'Zohirullohning ishi chiqib qoldi shekilli, "
+            "bo'shaganida albatta aloqaga chiqadi' deb ayt, keyin agar savoli bo'lsa qisqa javob ber."
+        )
+
     logger.info("Yangi shaxsiy xabar (chat_id=%s): %s", chat_id, user_text)
 
     try:
         # Tabiiy chiqishi uchun 'typing' statusini ko'rsatib, 1.5 soniya kutish
         async with tg_client.action(chat_id, "typing"):
             await asyncio.sleep(1.5)
-            reply_text = await generate_ai_reply(chat_id, user_text)
+            reply_text = await generate_ai_reply(chat_id, user_text, extra_note=extra_note)
 
         sent_msg = await event.reply(reply_text)
         ai_sent_ids.append(sent_msg.id)
