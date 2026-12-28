@@ -172,7 +172,8 @@ def _call_groq(messages: list[dict]) -> dict:
             "tools": SEARCH_TOOLS,
             "tool_choice": "auto",
             "temperature": 0.4,
-            "max_tokens": 180,
+            "max_tokens": 600,
+            "reasoning_effort": "low",
         },
         timeout=30,
     )
