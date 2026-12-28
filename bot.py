@@ -1,0 +1,232 @@
+import asyncio
+import html
+import json
+import logging
+import os
+import re
+import time
+from collections import defaultdict, deque
+
+import requests
+from dotenv import load_dotenv
+from telethon import TelegramClient, events
+from telethon.sessions import StringSession
+
+# Logging sozlamalari
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+# .env fayldan o'zgaruvchilarni yuklash
+load_dotenv()
+
+API_ID_RAW = os.getenv("API_ID")
+API_HASH = os.getenv("API_HASH")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+STRING_SESSION = os.getenv("STRING_SESSION", "").strip()
+
+if not API_ID_RAW or not API_HASH or not GROQ_API_KEY:
+    raise ValueError(
+        "Iltimos, .env faylida API_ID, API_HASH va GROQ_API_KEY qiymatlarini to'liq kiriting."
+    )
+
+API_ID = int(API_ID_RAW)
+
+# Groq AI sozlamalari
+GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+MODEL_NAME = "openai/gpt-oss-120b"
+SYSTEM_INSTRUCTION = """Sen Zokhirulloning shaxsiy AI yordamchisisan.
+
+Asosiy qoidalar:
+1. Foydalanuvchi qaysi tilda yozsa (o'zbek, ingliz, rus va h.k.), sen ham aynan O'SHA TILDA javob qaytar.
+2. O'zbek tilida salomlashganda (masalan: "Assalomu alaykum", "Salom" va h.k.) aynan shunday deb javob ber:
+"Vaalaykum assalom! Men Zokhirulloning AI yordamchisiman. Xabaringizni shu yerga yozib qoldiring — Zokhirullo bo‘shaganda albatta ko‘radi, ungacha esa men yordam bera olaman."
+Boshqa tillarda salomlashganda ham xuddi shu ma'noda o'zingni tanishtir.
+3. Agar foydalanuvchi Zokhirullo haqida yoki biror fakt/ma'lumot haqida so'rasa, avval `web_search` vositasi orqali internetdan qidirib ko'r. Agar aniq ma'lumot topilmasa, hech qachon o'ylab topma yoki taxmin qilma — Zokhirullo bo'shaganda o'zi javob berishini ayt.
+4. Doim xushmuomala, qisqa va aniq javob ber."""
+
+SEARCH_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "Internetdan (DuckDuckGo orqali) Zokhirullo yoki biror fakt/ma'lumot haqida qidirish.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Qidiruv so'rovi",
+                    }
+                },
+                "required": ["query"],
+            },
+        },
+    }
+]
+
+# Har bir chat_id uchun oxirgi 10 ta xabarni saqlash (Memory)
+MAX_HISTORY = 10
+chat_histories: dict[int, deque[dict]] = defaultdict(
+    lambda: deque(maxlen=MAX_HISTORY)
+)
+
+# Zokhirullo o'zi yozgan chatlarda AI ni 30 daqiqaga to'xtatib turish
+MANUAL_PAUSE_SECONDS = 30 * 60
+manual_pause_until: dict[int, float] = {}
+ai_sent_ids: deque[int] = deque(maxlen=200)
+
+# Telethon Userbot klienti (serverlar uchun STRING_SESSION, lokal uchun fayl sessiyasi)
+session = StringSession(STRING_SESSION) if STRING_SESSION else "zokhirullo_userbot"
+tg_client = TelegramClient(session, API_ID, API_HASH)
+
+
+def web_search(query: str) -> str:
+    """DuckDuckGo orqali internetdan qisqa qidiruv natijalarini oladi."""
+    try:
+        resp = requests.post(
+            "https://html.duckduckgo.com/html/",
+            data={"q": query},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        snippets = re.findall(
+            r'class="result__snippet"[^>]*>(.*?)</a>',
+            resp.text,
+            flags=re.DOTALL,
+        )
+        cleaned = [
+            html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
+            for s in snippets[:5]
+        ]
+        cleaned = [s for s in cleaned if s]
+        if not cleaned:
+            return "Ma'lumot topilmadi."
+        return "\n".join(f"- {item}" for item in cleaned)
+    except Exception as exc:
+        logger.warning("Qidiruvda xatolik: %s", exc)
+        return "Qidiruv amalga oshmadi."
+
+
+def _call_groq(messages: list[dict]) -> dict:
+    """Groq Chat Completions API ga so'rov yuboradi."""
+    resp = requests.post(
+        GROQ_API_URL,
+        headers={
+            "Authorization": f"Bearer {GROQ_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": MODEL_NAME,
+            "messages": messages,
+            "tools": SEARCH_TOOLS,
+            "tool_choice": "auto",
+            "temperature": 0.4,
+        },
+        timeout=30,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+async def generate_ai_reply(chat_id: int, user_text: str) -> str:
+    """Suhbat tarixini inobatga olgan holda Groq AI orqali javob yaratadi."""
+    history = chat_histories[chat_id]
+    user_msg = {"role": "user", "content": user_text}
+    messages = [{"role": "system", "content": SYSTEM_INSTRUCTION}] + list(history) + [user_msg]
+
+    data = await asyncio.to_thread(_call_groq, messages)
+    assistant_msg = data["choices"][0]["message"]
+
+    # Agar model internetdan qidirishni tanlasa
+    tool_calls = assistant_msg.get("tool_calls")
+    if tool_calls:
+        messages.append(assistant_msg)
+        for tc in tool_calls:
+            if tc.get("function", {}).get("name") == "web_search":
+                args = json.loads(tc["function"].get("arguments") or "{}")
+                search_result = await asyncio.to_thread(
+                    web_search, args.get("query", "")
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": search_result,
+                    }
+                )
+        data = await asyncio.to_thread(_call_groq, messages)
+        assistant_msg = data["choices"][0]["message"]
+
+    reply_text = (assistant_msg.get("content") or "").strip()
+    if not reply_text:
+        reply_text = (
+            "Uzr, hozir javob bera olmadim. Xabaringizni Zokhirullo bo‘shaganda albatta ko‘radi."
+        )
+
+    # Oxirgi 10 ta xabar tarixini yangilash
+    history.append(user_msg)
+    history.append({"role": "assistant", "content": reply_text})
+    return reply_text
+
+
+@tg_client.on(events.NewMessage(outgoing=True))
+async def handle_outgoing_message(event: events.NewMessage.Event) -> None:
+    """Zokhirullo o'zi shaxsiy chatda yozsa, AI ni 30 daqiqaga pauza qiladi."""
+    if not event.is_private:
+        return
+    if event.id in ai_sent_ids:
+        return
+
+    chat_id = event.chat_id
+    manual_pause_until[chat_id] = time.time() + MANUAL_PAUSE_SECONDS
+    logger.info("Zokhirullo o'zi yozdi — AI 30 daqiqaga pauza qilindi (chat_id=%s)", chat_id)
+
+
+@tg_client.on(events.NewMessage(incoming=True))
+async def handle_private_message(event: events.NewMessage.Event) -> None:
+    """Faqat shaxsiy (private) xabarlarga javob beradi."""
+    if not event.is_private:
+        return
+
+    chat_id = event.chat_id
+    if time.time() < manual_pause_until.get(chat_id, 0):
+        logger.info("Zokhirullo bilan suhbat faol, AI jim turadi (chat_id=%s)", chat_id)
+        return
+
+    sender = await event.get_sender()
+    if sender is None or getattr(sender, "bot", False):
+        return
+
+    user_text = (event.raw_text or "").strip()
+    if not user_text:
+        return
+
+    logger.info("Yangi shaxsiy xabar (chat_id=%s): %s", chat_id, user_text)
+
+    try:
+        # Tabiiy chiqishi uchun 'typing' statusini ko'rsatib, 1.5 soniya kutish
+        async with tg_client.action(chat_id, "typing"):
+            await asyncio.sleep(1.5)
+            reply_text = await generate_ai_reply(chat_id, user_text)
+
+        sent_msg = await event.reply(reply_text)
+        ai_sent_ids.append(sent_msg.id)
+        logger.info("Javob yuborildi (chat_id=%s)", chat_id)
+    except Exception as exc:
+        logger.exception("Xabarga javob berishda xatolik (chat_id=%s): %s", chat_id, exc)
+
+
+async def main() -> None:
+    logger.info("Userbot ishga tushmoqda...")
+    await tg_client.start()
+    me = await tg_client.get_me()
+    logger.info("Muvaffaqiyatli ulandi: %s (@%s)", me.first_name, me.username)
+    await tg_client.run_until_disconnected()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
