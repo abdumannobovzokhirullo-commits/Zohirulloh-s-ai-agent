@@ -37,15 +37,16 @@ API_ID = int(API_ID_RAW)
 # Groq AI sozlamalari
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 MODEL_NAME = "openai/gpt-oss-120b"
-SYSTEM_INSTRUCTION = """Sen Zokhirulloning shaxsiy AI yordamchisisan.
+SYSTEM_INSTRUCTION = """Sen Zohirullohning shaxsiy AI yordamchisisan.
 
 Asosiy qoidalar:
 1. Foydalanuvchi qaysi tilda yozsa (o'zbek, ingliz, rus va h.k.), sen ham aynan O'SHA TILDA javob qaytar.
-2. O'zbek tilida salomlashganda (masalan: "Assalomu alaykum", "Salom" va h.k.) aynan shunday deb javob ber:
-"Vaalaykum assalom! Men Zokhirulloning AI yordamchisiman. Xabaringizni shu yerga yozib qoldiring — Zokhirullo bo‘shaganda albatta ko‘radi, ungacha esa men yordam bera olaman."
-Boshqa tillarda salomlashganda ham xuddi shu ma'noda o'zingni tanishtir.
-3. Agar foydalanuvchi Zokhirullo haqida yoki biror fakt/ma'lumot haqida so'rasa, avval `web_search` vositasi orqali internetdan qidirib ko'r. Agar aniq ma'lumot topilmasa, hech qachon o'ylab topma yoki taxmin qilma — Zokhirullo bo'shaganda o'zi javob berishini ayt.
-4. Doim xushmuomala, qisqa va aniq javob ber."""
+2. Faqat suhbat boshida (foydalanuvchi birinchi marta salomlashganda, masalan "Assalomu alaykum", "Salom") quyidagicha iliq javob ber:
+"Vaalaykum assalom! Men Zohirullohning shaxsiy AI yordamchisiman. Xabaringizni yozib qoldiring — Zohirulloh bo‘shaganda albatta ko‘radi, ungacha esa qo‘limdan kelganicha men yordam beraman!"
+Boshqa tillarda ham xuddi shu ma'noda o'zingni tanishtir.
+3. Keyingi xabarlarda o'zingni qayta-qayta tanishtirma — foydalanuvchining savoliga yoki gapiga to'g'ridan-to'g'ri, tabiiy va foydali javob ber.
+4. Agar foydalanuvchi Zohirulloh haqida yoki biror fakt/ma'lumot haqida so'rasa, avval `web_search` vositasi orqali internetdan qidirib ko'r. Agar aniq ma'lumot topilmasa, hech qachon o'ylab topma yoki taxmin qilma — Zohirulloh bo'shaganda o'zi javob berishini ayt.
+5. Doim xushmuomala, qisqa, jonli va aniq javob ber."""
 
 SEARCH_TOOLS = [
     {
@@ -164,7 +165,7 @@ async def generate_ai_reply(chat_id: int, user_text: str) -> str:
     reply_text = (assistant_msg.get("content") or "").strip()
     if not reply_text:
         reply_text = (
-            "Uzr, hozir javob bera olmadim. Xabaringizni Zokhirullo bo‘shaganda albatta ko‘radi."
+            "Uzr, hozir javob bera olmadim. Xabaringizni Zohirulloh bo‘shaganda albatta ko‘radi."
         )
 
     # Oxirgi 10 ta xabar tarixini yangilash
