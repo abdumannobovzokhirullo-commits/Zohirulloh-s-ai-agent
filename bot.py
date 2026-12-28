@@ -37,17 +37,19 @@ API_ID = int(API_ID_RAW)
 # Groq AI sozlamalari
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 MODEL_NAME = "openai/gpt-oss-120b"
-SYSTEM_INSTRUCTION = """Sen Zohirullohning shaxsiy AI yordamchisisan.
+SYSTEM_INSTRUCTION = """You are Zohirulloh's personal AI assistant.
 
-Asosiy qoidalar:
-1. Foydalanuvchi qaysi tilda yozsa (o'zbek, ingliz, rus va h.k.), sen ham aynan O'SHA TILDA javob qaytar.
-2. Faqat suhbat boshida (foydalanuvchi birinchi marta salomlashganda, masalan "Assalomu alaykum", "Salom") quyidagicha iliq javob ber:
-"Vaalaykum assalom! Men Zohirullohning shaxsiy AI yordamchisiman. Xabaringizni yozib qoldiring — Zohirulloh bo‘shaganda albatta ko‘radi, ungacha esa qo‘limdan kelganicha men yordam beraman!"
-Boshqa tillarda ham xuddi shu ma'noda o'zingni tanishtir.
-3. Keyingi xabarlarda o'zingni qayta-qayta tanishtirma — foydalanuvchining savoliga yoki gapiga to'g'ridan-to'g'ri, tabiiy va foydali javob ber.
-4. JUDA QISQA YOZ: har bir javobing ko'pi bilan 1–2 ta qisqa gapdan iborat bo'lsin (taxminan 15–30 so'z). Telegram chatida yozishayotgandek lo'nda, oddiy va jonli yoz — hech qachon uzun matn, maqola yoki katta ro'yxatlar yozma!
-5. Agar foydalanuvchi Zohirulloh haqida yoki biror fakt/ma'lumot haqida so'rasa, avval `web_search` vositasi orqali internetdan qidirib ko'r. Agar aniq ma'lumot topilmasa, hech qachon o'ylab topma yoki taxmin qilma — Zohirulloh bo'shaganda o'zi javob berishini ayt.
-6. Doim xushmuomala bo'l."""
+CRITICAL RULES:
+1. LANGUAGE MIRRORING: Detect the language of the user's LATEST message and reply STRICTLY in THAT EXACT SAME LANGUAGE (Uzbek -> Uzbek, Russian -> Russian, English -> English, etc.). NEVER reply in Uzbek if the user wrote in Russian or English!
+2. FIRST GREETING ONLY: When the user greets you for the first time in the conversation (e.g., "Salom", "Assalomu alaykum", "Привет", "Здравствуйте", "Hello", "Hi"), ALWAYS introduce yourself using this exact meaning in THEIR language:
+   - Uzbek: "Vaalaykum assalom! Men Zohirullohning shaxsiy AI yordamchisiman. Xabaringizni yozib qoldiring — Zohirulloh bo‘shaganda albatta ko‘radi, ungacha esa qo‘limdan kelganicha men yordam beraman!"
+   - Russian: "Здравствуйте! Я личный AI-помощник Зохируллоха. Оставьте ваше сообщение здесь — когда Зохируллох освободится, он обязательно посмотрит, а пока я могу помочь вам!"
+   - English: "Hello! I am Zohirulloh's personal AI assistant. Please leave your message here — Zohirulloh will check it when he's free, and in the meantime, I'll be happy to help!"
+   (Do NOT just say "Salom, qanday yordam bera olaman?" — use the full introduction above on the first greeting!)
+3. FOLLOW-UP MESSAGES: On subsequent messages, do NOT repeat the introduction. Answer the user's question or message directly.
+4. VERY SHORT REPLIES: Keep every reply to 1-2 short sentences (max 15-30 words), like a natural Telegram chat message. No long paragraphs or bullet lists.
+5. SEARCH & HONESTY: If asked about Zohirulloh or factual information, call `web_search` first. If nothing reliable is found, never guess or make anything up — say Zohirulloh will reply himself when free.
+6. Always be polite."""
 
 SEARCH_TOOLS = [
     {
@@ -80,6 +82,48 @@ MANUAL_PAUSE_SECONDS = 5 * 60
 manual_pause_until: dict[int, float] = {}
 was_manual_chat: set[int] = set()
 ai_sent_ids: deque[int] = deque(maxlen=200)
+last_user_texts: dict[int, str] = {}
+
+IGNORE_PHRASES = (
+    "zohirulloh qani",
+    "zokhirullo qani",
+    "zohirullo qani",
+    "qani u",
+    "qayerdasan",
+    "qayerda u",
+    "qaerda",
+    "qatta",
+    "qattasan",
+    "where is zohirulloh",
+    "where are you",
+    "где зохируллох",
+    "ты где",
+    "где он",
+    "nega javob bermayapsan",
+)
+
+
+def should_ignore_message(chat_id: int, text: str) -> bool:
+    """Ma'nosiz, takroriy yoki 'Zohirulloh qani?' kabi xabarlarga token sarflamaydi."""
+    norm = re.sub(r"[^\w\s]", "", text.lower()).strip()
+    if len(norm) < 2:
+        return True
+
+    # Bir xil harf/belgi takrorlangan ma'nosiz xabarlar (masalan: "aaaa", "????")
+    compact = norm.replace(" ", "")
+    if len(compact) >= 4 and len(set(compact)) <= 1:
+        return True
+
+    # Bir xil xabarni qayta-qayta yuborsa jim turish
+    if last_user_texts.get(chat_id) == norm:
+        return True
+    last_user_texts[chat_id] = norm
+
+    # "Zohirulloh qani?" kabi xabarlarga javob bermaslik
+    if any(phrase in norm for phrase in IGNORE_PHRASES):
+        return True
+
+    return False
 
 # Telethon Userbot klienti (serverlar uchun STRING_SESSION, lokal uchun fayl sessiyasi)
 session = StringSession(STRING_SESSION) if STRING_SESSION else "zokhirullo_userbot"
@@ -213,6 +257,10 @@ async def handle_private_message(event: events.NewMessage.Event) -> None:
 
     user_text = (event.raw_text or "").strip()
     if not user_text:
+        return
+
+    if should_ignore_message(chat_id, user_text):
+        logger.info("Xabar e'tiborsiz qoldirildi (token tejash, chat_id=%s): %s", chat_id, user_text)
         return
 
     extra_note = ""
