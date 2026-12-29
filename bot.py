@@ -1,13 +1,11 @@
 import asyncio
 import html
-import io
 import json
 import logging
 import os
 import re
 import time
 from collections import defaultdict, deque
-from urllib.parse import quote
 
 import requests
 from dotenv import load_dotenv
@@ -29,7 +27,6 @@ API_HASH = os.getenv("API_HASH")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 STRING_SESSION = os.getenv("STRING_SESSION", "").strip()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 
 if not API_ID_RAW or not API_HASH or not GROQ_API_KEY:
     raise ValueError(
@@ -49,9 +46,7 @@ CRITICAL RULES:
    - CASE A — FIRST GREETING ONLY: If this is the first greeting in the conversation ("Salom", "Assalomu alaykum", "Привет", "Hello", "Bonjour", "Hola", "你好", "안녕하세요", "مرحبا", etc.), introduce yourself naturally in THEIR language:
      * Uzbek: "Vaalaykum assalom! Men Zohirullohning AI yordamchisiman. Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. Agar umumiy savolingiz bo‘lsa, men yordam bera olaman."
      * Any other language: translate that exact same meaning naturally into their language.
-   - CASE B — GENERAL QUESTION, IMAGE GENERATION, OR AI CHAT: Reply ONLY if the user asks a general/factual/Google-searchable question (e.g., weather, currency, coding, math, definitions, news, "what is...", "how to..."), asks to draw/create an image (in ANY language, e.g., "rasm qilib ber", "rasm chiz", "нарисуй", "draw", "create an image"), OR explicitly addresses the AI/bot.
-     * For image requests: ALWAYS call `generate_image` with a rich, detailed, cinematic English prompt (lighting, composition, high quality) so the result looks impressive, plus a short polite `caption` in the user's language.
-     * Keep text replies to 1-2 short sentences (max 15-30 words).
+   - CASE B — GENERAL QUESTION OR AI CHAT: Reply ONLY if the user asks a general/factual/Google-searchable question (e.g., weather, currency, coding, math, definitions, news, "what is...", "how to...") OR explicitly addresses the AI/bot (e.g., "AI...", "bot...", "translate this", "help me with..."). Keep replies to 1-2 short sentences (max 15-30 words).
    - CASE C — PERSONAL MESSAGE TO ZOHIRULLOH / SMALL TALK: If the message is meant personally for Zohirulloh (e.g., "ishlar qalay", "ertaga ko'rishamiz", "qo'ng'iroq qil", "ok", "xo'p", "rahmat", personal plans, or casual remarks not asking AI/Google anything), DO NOT INTERFERE — output ONLY `[SILENT]` and nothing else!
 3. SEARCH & HONESTY: For factual/info questions, call `web_search` first. If not found, never guess — say Zohirulloh will reply when free.
 4. Always be polite and concise."""
@@ -73,28 +68,7 @@ SEARCH_TOOLS = [
                 "required": ["query"],
             },
         },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "generate_image",
-            "description": "Foydalanuvchi so'ragan rasmni yaratish (masalan: 'rasm qilib ber', 'rasm chiz', 'draw', 'нарисуй').",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "prompt": {
-                        "type": "string",
-                        "description": "Detailed, high-quality English prompt describing the image (style, lighting, composition).",
-                    },
-                    "caption": {
-                        "type": "string",
-                        "description": "Short 1-sentence caption in the user's language.",
-                    },
-                },
-                "required": ["prompt", "caption"],
-            },
-        },
-    },
+    }
 ]
 
 # Har bir chat_id uchun oxirgi 10 ta xabarni saqlash (Memory)
@@ -187,31 +161,6 @@ def web_search(query: str) -> str:
         return "Qidiruv amalga oshmadi."
 
 
-def fetch_generated_image(prompt: str) -> io.BytesIO | None:
-    """Pollinations.ai orqali bepul rasm yaratadi (vaqtincha band bo'lsa qayta urinadi)."""
-    url = f"https://image.pollinations.ai/prompt/{quote(prompt)}"
-    for attempt in range(3):
-        try:
-            resp = requests.get(
-                url, headers={"User-Agent": "Mozilla/5.0"}, timeout=45
-            )
-            if resp.status_code in (402, 429, 503) and attempt < 2:
-                logger.warning("Pollinations band (%s), qayta urinilmoqda...", resp.status_code)
-                time.sleep(3)
-                continue
-            resp.raise_for_status()
-            if not resp.headers.get("content-type", "").startswith("image/"):
-                return None
-            buf = io.BytesIO(resp.content)
-            buf.name = "image.png"
-            return buf
-        except Exception as exc:
-            logger.warning("Pollinations rasm xatosi (urinish %s): %s", attempt + 1, exc)
-            if attempt < 2:
-                time.sleep(2)
-    return None
-
-
 def _call_groq(messages: list[dict]) -> dict:
     """Groq Chat Completions API ga so'rov yuboradi."""
     resp = requests.post(
@@ -237,8 +186,8 @@ def _call_groq(messages: list[dict]) -> dict:
 
 async def generate_ai_reply(
     chat_id: int, user_text: str, extra_note: str = ""
-) -> tuple[str, io.BytesIO | None]:
-    """Suhbat tarixini inobatga olgan holda Groq AI orqali matn yoki rasm yaratadi."""
+) -> str:
+    """Suhbat tarixini inobatga olgan holda Groq AI orqali javob yaratadi."""
     history = chat_histories[chat_id]
     user_msg = {"role": "user", "content": user_text}
     system_prompt = SYSTEM_INSTRUCTION
@@ -249,34 +198,13 @@ async def generate_ai_reply(
     data = await asyncio.to_thread(_call_groq, messages)
     assistant_msg = data["choices"][0]["message"]
 
-    # Agar model internetdan qidirish yoki rasm yaratishni tanlasa
+    # Agar model internetdan qidirishni tanlasa
     tool_calls = assistant_msg.get("tool_calls")
     if tool_calls:
         messages.append(assistant_msg)
-        need_followup = False
         for tc in tool_calls:
-            fn_name = tc.get("function", {}).get("name")
-            args = json.loads(tc["function"].get("arguments") or "{}")
-
-            if fn_name == "generate_image":
-                img_prompt = args.get("prompt", user_text)
-                caption = (args.get("caption") or "").strip()
-                image_buf = await asyncio.to_thread(fetch_generated_image, img_prompt)
-                if image_buf is not None:
-                    history.append(user_msg)
-                    history.append(
-                        {"role": "assistant", "content": f"[Rasm yuborildi: {caption}]"}
-                    )
-                    return caption, image_buf
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": "Rasm yaratish hozircha amalga oshmadi, foydalanuvchiga buni muloyim tushuntir.",
-                    }
-                )
-                need_followup = True
-            elif fn_name == "web_search":
+            if tc.get("function", {}).get("name") == "web_search":
+                args = json.loads(tc["function"].get("arguments") or "{}")
                 search_result = await asyncio.to_thread(
                     web_search, args.get("query", "")
                 )
@@ -287,20 +215,17 @@ async def generate_ai_reply(
                         "content": search_result,
                     }
                 )
-                need_followup = True
-
-        if need_followup:
-            data = await asyncio.to_thread(_call_groq, messages)
-            assistant_msg = data["choices"][0]["message"]
+        data = await asyncio.to_thread(_call_groq, messages)
+        assistant_msg = data["choices"][0]["message"]
 
     reply_text = (assistant_msg.get("content") or "").strip()
     if not reply_text or "[SILENT]" in reply_text.upper():
-        return "", None
+        return ""
 
     # Oxirgi 10 ta xabar tarixini yangilash
     history.append(user_msg)
     history.append({"role": "assistant", "content": reply_text})
-    return reply_text, None
+    return reply_text
 
 
 @tg_client.on(events.NewMessage(outgoing=True))
@@ -340,7 +265,7 @@ async def handle_private_message(event: events.NewMessage.Event) -> None:
         intro = (
             "Vaalaykum assalom! Men Zohirullohning AI yordamchisiman. "
             "Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. "
-            "Agar umumiy savolingiz bo‘lsa yoki rasm chizdirmoqchi bo‘lsangiz, bemalol yozing!"
+            "Agar umumiy savolingiz bo‘lsa, men yordam bera olaman."
         )
         sent_msg = await event.reply(intro)
         ai_sent_ids.append(sent_msg.id)
@@ -362,22 +287,9 @@ async def handle_private_message(event: events.NewMessage.Event) -> None:
     logger.info("Yangi shaxsiy xabar (chat_id=%s): %s", chat_id, user_text)
 
     try:
-        reply_text, image_buf = await generate_ai_reply(
+        reply_text = await generate_ai_reply(
             chat_id, user_text, extra_note=extra_note
         )
-        if image_buf is not None:
-            async with tg_client.action(chat_id, "photo"):
-                await asyncio.sleep(0.5)
-                sent_msg = await tg_client.send_file(
-                    chat_id,
-                    image_buf,
-                    caption=reply_text or None,
-                    reply_to=event.id,
-                )
-            ai_sent_ids.append(sent_msg.id)
-            logger.info("Rasm yuborildi (chat_id=%s)", chat_id)
-            return
-
         if not reply_text:
             logger.info("AI jim turishni tanladi (shaxsiy xabar, chat_id=%s)", chat_id)
             return
