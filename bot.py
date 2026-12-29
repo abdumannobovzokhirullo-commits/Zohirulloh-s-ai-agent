@@ -188,31 +188,15 @@ def web_search(query: str) -> str:
 
 
 def fetch_generated_image(prompt: str) -> io.BytesIO | None:
-    """HF_TOKEN bo'lsa Hugging Face (FLUX.1-schnell), aks holda Pollinations orqali rasm yaratadi."""
-    if HF_TOKEN:
-        try:
-            hf_url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
-            resp = requests.post(
-                hf_url,
-                headers={"Authorization": f"Bearer {HF_TOKEN}"},
-                json={"inputs": prompt},
-                timeout=60,
-            )
-            resp.raise_for_status()
-            if resp.headers.get("content-type", "").startswith("image/"):
-                buf = io.BytesIO(resp.content)
-                buf.name = "image.png"
-                return buf
-        except Exception as exc:
-            logger.warning("Hugging Face rasm xatosi: %s", exc)
-
+    """Pollinations.ai orqali bepul rasm yaratadi (vaqtincha band bo'lsa qayta urinadi)."""
     url = f"https://image.pollinations.ai/prompt/{quote(prompt)}"
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             resp = requests.get(
                 url, headers={"User-Agent": "Mozilla/5.0"}, timeout=45
             )
-            if resp.status_code in (429, 503) and attempt < 1:
+            if resp.status_code in (402, 429, 503) and attempt < 2:
+                logger.warning("Pollinations band (%s), qayta urinilmoqda...", resp.status_code)
                 time.sleep(3)
                 continue
             resp.raise_for_status()
@@ -223,6 +207,8 @@ def fetch_generated_image(prompt: str) -> io.BytesIO | None:
             return buf
         except Exception as exc:
             logger.warning("Pollinations rasm xatosi (urinish %s): %s", attempt + 1, exc)
+            if attempt < 2:
+                time.sleep(2)
     return None
 
 
