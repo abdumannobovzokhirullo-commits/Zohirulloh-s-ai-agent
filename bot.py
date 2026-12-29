@@ -29,6 +29,7 @@ API_HASH = os.getenv("API_HASH")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 STRING_SESSION = os.getenv("STRING_SESSION", "").strip()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 
 if not API_ID_RAW or not API_HASH or not GROQ_API_KEY:
     raise ValueError(
@@ -187,15 +188,31 @@ def web_search(query: str) -> str:
 
 
 def fetch_generated_image(prompt: str) -> io.BytesIO | None:
-    """Pollinations.ai orqali bepul rasm yaratadi (503 bo'lsa qayta urinadi)."""
+    """HF_TOKEN bo'lsa Hugging Face (FLUX.1-schnell), aks holda Pollinations orqali rasm yaratadi."""
+    if HF_TOKEN:
+        try:
+            hf_url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
+            resp = requests.post(
+                hf_url,
+                headers={"Authorization": f"Bearer {HF_TOKEN}"},
+                json={"inputs": prompt},
+                timeout=60,
+            )
+            resp.raise_for_status()
+            if resp.headers.get("content-type", "").startswith("image/"):
+                buf = io.BytesIO(resp.content)
+                buf.name = "image.png"
+                return buf
+        except Exception as exc:
+            logger.warning("Hugging Face rasm xatosi: %s", exc)
+
     url = f"https://image.pollinations.ai/prompt/{quote(prompt)}"
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             resp = requests.get(
                 url, headers={"User-Agent": "Mozilla/5.0"}, timeout=45
             )
-            if resp.status_code in (429, 503) and attempt < 2:
-                logger.warning("Pollinations band (%s), qayta urinilmoqda...", resp.status_code)
+            if resp.status_code in (429, 503) and attempt < 1:
                 time.sleep(3)
                 continue
             resp.raise_for_status()
@@ -205,9 +222,7 @@ def fetch_generated_image(prompt: str) -> io.BytesIO | None:
             buf.name = "image.png"
             return buf
         except Exception as exc:
-            logger.warning("Rasm yaratishda xatolik (urinish %s): %s", attempt + 1, exc)
-            if attempt < 2:
-                time.sleep(2)
+            logger.warning("Pollinations rasm xatosi (urinish %s): %s", attempt + 1, exc)
     return None
 
 
