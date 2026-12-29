@@ -187,22 +187,28 @@ def web_search(query: str) -> str:
 
 
 def fetch_generated_image(prompt: str) -> io.BytesIO | None:
-    """Pollinations.ai (Flux) orqali bepul yuqori sifatli rasm yaratadi."""
-    try:
-        url = (
-            f"https://image.pollinations.ai/prompt/{quote(prompt)}"
-            "?width=1024&height=1024&model=flux&nologo=true"
-        )
-        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=45)
-        resp.raise_for_status()
-        if not resp.headers.get("content-type", "").startswith("image/"):
-            return None
-        buf = io.BytesIO(resp.content)
-        buf.name = "image.png"
-        return buf
-    except Exception as exc:
-        logger.warning("Rasm yaratishda xatolik: %s", exc)
-        return None
+    """Pollinations.ai orqali bepul rasm yaratadi (503 bo'lsa qayta urinadi)."""
+    url = f"https://image.pollinations.ai/prompt/{quote(prompt)}"
+    for attempt in range(3):
+        try:
+            resp = requests.get(
+                url, headers={"User-Agent": "Mozilla/5.0"}, timeout=45
+            )
+            if resp.status_code in (429, 503) and attempt < 2:
+                logger.warning("Pollinations band (%s), qayta urinilmoqda...", resp.status_code)
+                time.sleep(3)
+                continue
+            resp.raise_for_status()
+            if not resp.headers.get("content-type", "").startswith("image/"):
+                return None
+            buf = io.BytesIO(resp.content)
+            buf.name = "image.png"
+            return buf
+        except Exception as exc:
+            logger.warning("Rasm yaratishda xatolik (urinish %s): %s", attempt + 1, exc)
+            if attempt < 2:
+                time.sleep(2)
+    return None
 
 
 def _call_groq(messages: list[dict]) -> dict:
@@ -327,6 +333,16 @@ async def handle_private_message(event: events.NewMessage.Event) -> None:
 
     user_text = (event.raw_text or "").strip()
     if not user_text:
+        return
+
+    if user_text.lower() == "/start":
+        intro = (
+            "Vaalaykum assalom! Men Zohirullohning AI yordamchisiman. "
+            "Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. "
+            "Agar umumiy savolingiz bo‘lsa yoki rasm chizdirmoqchi bo‘lsangiz, bemalol yozing!"
+        )
+        sent_msg = await event.reply(intro)
+        ai_sent_ids.append(sent_msg.id)
         return
 
     if should_ignore_message(chat_id, user_text):
