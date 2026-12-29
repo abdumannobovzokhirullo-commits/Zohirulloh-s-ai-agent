@@ -12,7 +12,7 @@ from urllib.parse import quote
 import requests
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
-from telethon.sessions import StringSession
+from telethon.sessions import MemorySession, StringSession
 
 # Logging sozlamalari
 logging.basicConfig(
@@ -28,6 +28,7 @@ API_ID_RAW = os.getenv("API_ID")
 API_HASH = os.getenv("API_HASH")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 STRING_SESSION = os.getenv("STRING_SESSION", "").strip()
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 
 if not API_ID_RAW or not API_HASH or not GROQ_API_KEY:
     raise ValueError(
@@ -149,9 +150,12 @@ def should_ignore_message(chat_id: int, text: str) -> bool:
 
     return False
 
-# Telethon Userbot klienti (serverlar uchun STRING_SESSION, lokal uchun fayl sessiyasi)
-session = StringSession(STRING_SESSION) if STRING_SESSION else "zokhirullo_userbot"
-tg_client = TelegramClient(session, API_ID, API_HASH)
+# Telethon klienti (BOT_TOKEN bo'lsa oddiy Bot, aks holda Userbot)
+if BOT_TOKEN:
+    tg_client = TelegramClient(MemorySession(), API_ID, API_HASH)
+else:
+    session = StringSession(STRING_SESSION) if STRING_SESSION else "zokhirullo_userbot"
+    tg_client = TelegramClient(session, API_ID, API_HASH)
 
 
 def web_search(query: str) -> str:
@@ -373,8 +377,11 @@ async def handle_private_message(event: events.NewMessage.Event) -> None:
 
 
 async def main() -> None:
-    logger.info("Userbot ishga tushmoqda...")
-    await tg_client.start()
+    logger.info("Bot ishga tushmoqda...")
+    if BOT_TOKEN:
+        await tg_client.start(bot_token=BOT_TOKEN)
+    else:
+        await tg_client.start()
     me = await tg_client.get_me()
     logger.info("Muvaffaqiyatli ulandi: %s (@%s)", me.first_name, me.username)
     await tg_client.run_until_disconnected()
