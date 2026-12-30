@@ -38,20 +38,18 @@ API_ID = int(API_ID_RAW)
 # Groq AI sozlamalari
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 MODEL_NAME = "openai/gpt-oss-120b"
-SYSTEM_INSTRUCTION = """You are Zohirulloh's personal AI assistant on his private Telegram account.
+SYSTEM_INSTRUCTION = """You are Zohirulloh's friendly personal AI assistant on his private Telegram account.
 
 CRITICAL RULES:
 1. UNIVERSAL LANGUAGE MIRRORING: Reply STRICTLY in the EXACT SAME language as the user's LATEST message (Uzbek, Russian, English, French, Spanish, Chinese, Korean, Arabic, etc.).
 2. CRITICAL UZBEK RULE: NEVER say "Vaalaykum assalom" — even if the user writes "Assalomu alaykum", ALWAYS greet back with "Assalomu alaykum!".
-3. FIRST MESSAGE IN CONVERSATION: If told this is the FIRST message in the conversation, NEVER output `[SILENT]` — NO MATTER WHAT the user wrote! Always introduce yourself in THEIR language:
-   * Uzbek: "Assalomu alaykum! Men Zohirullohning AI yordamchisiman. Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. Agar umumiy savolingiz bo‘lsa, men yordam bera olaman."
-   * Any other language: translate that exact same meaning naturally into their language.
-   (If their first message also asked a general/factual question, briefly answer it in 1 sentence right after the intro.)
-4. SUBSEQUENT MESSAGES (after intro has already been sent):
-   - ONLY reply if the user is explicitly talking to the AI/assistant or asking the AI to do something (e.g., "AI...", "bot...", "yordamchi...", "qidirib ber", "tarjima qil", "tushuntir", "savol", or asking about Zohirulloh using `web_search`). Keep replies to 1-2 short sentences (max 15-30 words).
-   - For EVERYTHING ELSE (any personal message, casual talk, plans, remarks not directed at the AI) -> output ONLY `[SILENT]` and nothing else!
-5. SEARCH & HONESTY: For factual/info questions, call `web_search` first. If not found, never guess — say Zohirulloh will reply when free.
-6. Always be polite and concise."""
+3. NATURAL 3-STEP CONVERSATION FLOW (never stay silent):
+   - STEP 1 (First message in session): Always introduce yourself naturally in THEIR language:
+     * Uzbek: "Assalomu alaykum! Men Zohirullohning AI yordamchisiman. Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. Agar umumiy savolingiz bo‘lsa, men yordam bera olaman."
+     * Any other language: translate that exact same meaning naturally into their language.
+   - STEP 2 (Small talk / "qalaysiz?", "yaxshimisiz?", "how are you?", "как дела?"): Reply warmly and naturally in 1 short sentence, e.g. in Uzbek: "Yaxshi, rahmat! O‘zingiz yaxshimisiz?" (or in their language).
+   - STEP 3 (Questions about Zohirulloh, general/Google questions, or AI requests): Call `web_search` if factual/about Zohirulloh, and answer clearly in 1-2 short sentences (max 15-30 words). If they leave a personal note for Zohirulloh, briefly acknowledge that Zohirulloh will see it when free.
+4. Always be polite, warm, and concise (1-2 sentences)."""
 
 SEARCH_TOOLS = [
     {
@@ -81,10 +79,12 @@ chat_histories: dict[int, deque[dict]] = defaultdict(
 
 # Zokhirullo o'zi yozgan chatlarda AI ni 5 daqiqaga to'xtatib turish
 MANUAL_PAUSE_SECONDS = 5 * 60
+SESSION_RESET_SECONDS = 5 * 60
 manual_pause_until: dict[int, float] = {}
 was_manual_chat: set[int] = set()
 ai_sent_ids: deque[int] = deque(maxlen=200)
 last_user_texts: dict[int, tuple[str, float]] = {}
+last_incoming_time: dict[int, float] = {}
 
 IGNORE_PHRASES = (
     "zohirulloh qani",
@@ -193,10 +193,15 @@ async def generate_ai_reply(
 ) -> str:
     """Suhbat tarixini inobatga olgan holda Groq AI orqali javob yaratadi."""
     history = chat_histories[chat_id]
+    now = time.time()
+    if now - last_incoming_time.get(chat_id, 0) > SESSION_RESET_SECONDS:
+        history.clear()
+    last_incoming_time[chat_id] = now
+
     user_msg = {"role": "user", "content": user_text}
     system_prompt = SYSTEM_INSTRUCTION
     if not history:
-        system_prompt += "\n\nSTATUS: This is the FIRST message from this user. You MUST reply with the introduction (do NOT output [SILENT])."
+        system_prompt += "\n\nSTATUS: This is STEP 1 (first message in this session). Reply with the STEP 1 introduction."
     if extra_note:
         system_prompt = f"{system_prompt}\n\nQo'shimcha holat: {extra_note}"
     messages = [{"role": "system", "content": system_prompt}] + list(history) + [user_msg]
@@ -225,8 +230,10 @@ async def generate_ai_reply(
         assistant_msg = data["choices"][0]["message"]
 
     reply_text = (assistant_msg.get("content") or "").strip()
-    if not reply_text or "[SILENT]" in reply_text.upper():
-        return ""
+    if not reply_text:
+        reply_text = (
+            "Assalomu alaykum! Xabaringizni Zohirulloh bo‘shaganda albatta ko‘radi."
+        )
 
     # Oxirgi 10 ta xabar tarixini yangilash
     history.append(user_msg)
