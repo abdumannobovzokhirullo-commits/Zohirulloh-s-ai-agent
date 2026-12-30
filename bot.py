@@ -44,10 +44,11 @@ CRITICAL RULES:
 1. UNIVERSAL LANGUAGE MIRRORING: Reply STRICTLY in the EXACT SAME language as the user's LATEST message (Uzbek, Russian, English, French, Spanish, Chinese, Korean, Arabic, etc.).
 2. WHEN TO REPLY vs WHEN TO STAY SILENT (`[SILENT]`):
    - CASE A — FIRST GREETING ONLY: If this is the first greeting in the conversation ("Salom", "Assalomu alaykum", "Привет", "Hello", "Bonjour", "Hola", "你好", "안녕하세요", "مرحبا", etc.), introduce yourself naturally in THEIR language:
-     * Uzbek: "Vaalaykum assalom! Men Zohirullohning AI yordamchisiman. Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. Agar umumiy savolingiz bo‘lsa, men yordam bera olaman."
+     * Uzbek: "Assalomu alaykum! Men Zohirullohning AI yordamchisiman. Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. Agar umumiy savolingiz bo‘lsa, men yordam bera olaman."
+     * CRITICAL UZBEK RULE: NEVER say "Vaalaykum assalom" — even if the user writes "Assalomu alaykum", ALWAYS greet back with "Assalomu alaykum!".
      * Any other language: translate that exact same meaning naturally into their language.
-   - CASE B — GENERAL QUESTION OR AI CHAT: Reply ONLY if the user asks a general/factual/Google-searchable question (e.g., weather, currency, coding, math, definitions, news, "what is...", "how to...") OR explicitly addresses the AI/bot (e.g., "AI...", "bot...", "translate this", "help me with..."). Keep replies to 1-2 short sentences (max 15-30 words).
-   - CASE C — PERSONAL MESSAGE TO ZOHIRULLOH / SMALL TALK: If the message is meant personally for Zohirulloh (e.g., "ishlar qalay", "ertaga ko'rishamiz", "qo'ng'iroq qil", "ok", "xo'p", "rahmat", personal plans, or casual remarks not asking AI/Google anything), DO NOT INTERFERE — output ONLY `[SILENT]` and nothing else!
+   - CASE B — QUESTIONS (ABOUT ZOHIRULLOH OR GENERAL) OR AI CHAT: Reply if the user asks about Zohirulloh (search with `web_search` first), asks any general/factual/Google-searchable question (e.g., weather, currency, coding, math, definitions, news, "what is...", "how to..."), OR addresses/tests the AI/bot. Keep replies to 1-2 short sentences (max 15-30 words).
+   - CASE C — PERSONAL MESSAGE TO ZOHIRULLOH ONLY: If the message is clearly a personal note/plan meant ONLY for Zohirulloh himself (e.g., "ertaga ko'rishamiz", "qo'ng'iroq qil", "pulni tashladim", "ok", "xo'p", "rahmat"), output ONLY `[SILENT]` and nothing else!
 3. SEARCH & HONESTY: For factual/info questions, call `web_search` first. If not found, never guess — say Zohirulloh will reply when free.
 4. Always be polite and concise."""
 
@@ -82,7 +83,7 @@ MANUAL_PAUSE_SECONDS = 5 * 60
 manual_pause_until: dict[int, float] = {}
 was_manual_chat: set[int] = set()
 ai_sent_ids: deque[int] = deque(maxlen=200)
-last_user_texts: dict[int, str] = {}
+last_user_texts: dict[int, tuple[str, float]] = {}
 
 IGNORE_PHRASES = (
     "zohirulloh qani",
@@ -114,10 +115,12 @@ def should_ignore_message(chat_id: int, text: str) -> bool:
     if len(compact) >= 4 and len(set(compact)) <= 1:
         return True
 
-    # Bir xil xabarni qayta-qayta yuborsa jim turish
-    if last_user_texts.get(chat_id) == norm:
+    # Bir xil xabarni 10 soniya ichida qayta-qayta yuborsa jim turish
+    now = time.time()
+    prev = last_user_texts.get(chat_id)
+    if prev and prev[0] == norm and (now - prev[1]) < 10:
         return True
-    last_user_texts[chat_id] = norm
+    last_user_texts[chat_id] = (norm, now)
 
     # "Zohirulloh qani?" kabi xabarlarga javob bermaslik
     if any(phrase in norm for phrase in IGNORE_PHRASES):
@@ -263,7 +266,7 @@ async def handle_private_message(event: events.NewMessage.Event) -> None:
 
     if user_text.lower() == "/start":
         intro = (
-            "Vaalaykum assalom! Men Zohirullohning AI yordamchisiman. "
+            "Assalomu alaykum! Men Zohirullohning AI yordamchisiman. "
             "Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. "
             "Agar umumiy savolingiz bo‘lsa, men yordam bera olaman."
         )
