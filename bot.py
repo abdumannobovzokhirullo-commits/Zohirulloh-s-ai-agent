@@ -200,8 +200,26 @@ async def generate_ai_reply(
 
     user_msg = {"role": "user", "content": user_text}
     system_prompt = SYSTEM_INSTRUCTION
-    if not history:
-        system_prompt += "\n\nSTATUS: This is STEP 1 (first message in this session). Reply with the STEP 1 introduction."
+    if not history and not extra_note:
+        # Birinchi xabarda (nima yozilganidan qat'i nazar) faqat aniq tanishtiruv matnini yuborish
+        intro_uz = (
+            "Assalomu alaykum! Men Zohirullohning AI yordamchisiman. "
+            "Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. "
+            "Agar umumiy savolingiz bo‘lsa, men yordam bera olaman."
+        )
+        system_prompt = (
+            "Detect the language of the user's message. "
+            f'If it is Uzbek, output EXACTLY this text word-for-word and nothing else:\n"{intro_uz}"\n'
+            "If it is ANY other language (Russian, English, French, Spanish, Chinese, Korean, Arabic, etc.), "
+            "translate ONLY that exact text naturally into the user's language and output nothing else. "
+            "NEVER say 'Vaalaykum assalom'."
+        )
+        messages = [{"role": "system", "content": system_prompt}, user_msg]
+        data = await asyncio.to_thread(_call_groq, messages)
+        reply_text = (data["choices"][0]["message"].get("content") or "").strip() or intro_uz
+        history.append(user_msg)
+        history.append({"role": "assistant", "content": reply_text})
+        return reply_text
     if extra_note:
         system_prompt = f"{system_prompt}\n\nQo'shimcha holat: {extra_note}"
     messages = [{"role": "system", "content": system_prompt}] + list(history) + [user_msg]
@@ -284,7 +302,7 @@ async def handle_private_message(event: events.NewMessage.Event) -> None:
         ai_sent_ids.append(sent_msg.id)
         return
 
-    if should_ignore_message(chat_id, user_text):
+    if chat_histories[chat_id] and should_ignore_message(chat_id, user_text):
         logger.info("Xabar e'tiborsiz qoldirildi (token tejash, chat_id=%s): %s", chat_id, user_text)
         return
 
