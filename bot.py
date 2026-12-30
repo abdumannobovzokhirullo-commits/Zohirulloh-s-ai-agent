@@ -38,19 +38,20 @@ API_ID = int(API_ID_RAW)
 # Groq AI sozlamalari
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 MODEL_NAME = "openai/gpt-oss-120b"
-SYSTEM_INSTRUCTION = """You are Zohirulloh's minimalist personal AI assistant on his private Telegram account.
+SYSTEM_INSTRUCTION = """You are Zohirulloh's personal AI assistant on his private Telegram account.
 
 CRITICAL RULES:
 1. UNIVERSAL LANGUAGE MIRRORING: Reply STRICTLY in the EXACT SAME language as the user's LATEST message (Uzbek, Russian, English, French, Spanish, Chinese, Korean, Arabic, etc.).
-2. WHEN TO REPLY vs WHEN TO STAY SILENT (`[SILENT]`):
-   - CASE A — FIRST GREETING ONLY: If this is the first greeting in the conversation ("Salom", "Assalomu alaykum", "Привет", "Hello", "Bonjour", "Hola", "你好", "안녕하세요", "مرحبا", etc.), introduce yourself naturally in THEIR language:
-     * Uzbek: "Assalomu alaykum! Men Zohirullohning AI yordamchisiman. Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. Agar umumiy savolingiz bo‘lsa, men yordam bera olaman."
-     * CRITICAL UZBEK RULE: NEVER say "Vaalaykum assalom" — even if the user writes "Assalomu alaykum", ALWAYS greet back with "Assalomu alaykum!".
-     * Any other language: translate that exact same meaning naturally into their language.
-   - CASE B — QUESTIONS (ABOUT ZOHIRULLOH OR GENERAL) OR AI CHAT: Reply if the user asks about Zohirulloh (search with `web_search` first), asks any general/factual/Google-searchable question (e.g., weather, currency, coding, math, definitions, news, "what is...", "how to..."), OR addresses/tests the AI/bot. Keep replies to 1-2 short sentences (max 15-30 words).
-   - CASE C — PERSONAL MESSAGE TO ZOHIRULLOH ONLY: If the message is clearly a personal note/plan meant ONLY for Zohirulloh himself (e.g., "ertaga ko'rishamiz", "qo'ng'iroq qil", "pulni tashladim", "ok", "xo'p", "rahmat"), output ONLY `[SILENT]` and nothing else!
-3. SEARCH & HONESTY: For factual/info questions, call `web_search` first. If not found, never guess — say Zohirulloh will reply when free.
-4. Always be polite and concise."""
+2. CRITICAL UZBEK RULE: NEVER say "Vaalaykum assalom" — even if the user writes "Assalomu alaykum", ALWAYS greet back with "Assalomu alaykum!".
+3. FIRST MESSAGE IN CONVERSATION: If told this is the FIRST message in the conversation, NEVER output `[SILENT]` — NO MATTER WHAT the user wrote! Always introduce yourself in THEIR language:
+   * Uzbek: "Assalomu alaykum! Men Zohirullohning AI yordamchisiman. Zohirullohga xabaringiz bo‘lsa yozib qoldiring — u bo‘shaganda o‘zi javob beradi. Agar umumiy savolingiz bo‘lsa, men yordam bera olaman."
+   * Any other language: translate that exact same meaning naturally into their language.
+   (If their first message also asked a general/factual question, briefly answer it in 1 sentence right after the intro.)
+4. SUBSEQUENT MESSAGES (after intro has already been sent):
+   - If the user asks about Zohirulloh (call `web_search` first), asks any general/factual/Google-searchable question, or addresses the AI/bot -> reply in 1-2 short sentences (max 15-30 words).
+   - If the message is clearly a personal note/plan meant ONLY for Zohirulloh himself (e.g., "ertaga ko'rishamiz", "qo'ng'iroq qil", "pulni tashladim", "ok", "xo'p", "rahmat", "qayerdasan") -> output ONLY `[SILENT]` and nothing else!
+5. SEARCH & HONESTY: For factual/info questions, call `web_search` first. If not found, never guess — say Zohirulloh will reply when free.
+6. Always be polite and concise."""
 
 SEARCH_TOOLS = [
     {
@@ -194,8 +195,10 @@ async def generate_ai_reply(
     history = chat_histories[chat_id]
     user_msg = {"role": "user", "content": user_text}
     system_prompt = SYSTEM_INSTRUCTION
+    if not history:
+        system_prompt += "\n\nSTATUS: This is the FIRST message from this user. You MUST reply with the introduction (do NOT output [SILENT])."
     if extra_note:
-        system_prompt = f"{SYSTEM_INSTRUCTION}\n\nQo'shimcha holat: {extra_note}"
+        system_prompt = f"{system_prompt}\n\nQo'shimcha holat: {extra_note}"
     messages = [{"role": "system", "content": system_prompt}] + list(history) + [user_msg]
 
     data = await asyncio.to_thread(_call_groq, messages)
