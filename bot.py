@@ -86,6 +86,8 @@ ai_sent_ids: deque[int] = deque(maxlen=200)
 last_user_texts: dict[int, tuple[str, float]] = {}
 last_incoming_time: dict[int, float] = {}
 
+IGNORED_USERNAMES = {"kordinator2026", "dilorom2585"}
+
 IGNORE_PHRASES = (
     "zohirulloh qani",
     "zokhirullo qani",
@@ -286,6 +288,11 @@ async def handle_private_message(event: events.NewMessage.Event) -> None:
 
     sender = await event.get_sender()
     if sender is None or getattr(sender, "bot", False):
+        return
+
+    sender_username = (getattr(sender, "username", None) or "").lower()
+    if sender_username in IGNORED_USERNAMES:
+        logger.info("Ignor qilingan foydalanuvchi (@%s), javob berilmadi.", sender_username)
         return
 
     user_text = (event.raw_text or "").strip()
